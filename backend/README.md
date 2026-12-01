@@ -8,6 +8,10 @@ Backend opiera się na Supabase: uwierzytelnianie e-mail + hasło (Supabase Auth
 - `groups` (`id`, `name`, `owner_id`, `members uuid[]`, `invite_code`, `created_at`) – właściciel jest zawsze dopisywany do `members`, `invite_code` (8 znaków) generuje się automatycznie.
 - `events` (`id`, `group_id`, `title`, `event_date`, `event_time`, `location`, `description`, `created_by`, `created_at`) – wydarzenia grupy; `created_by` uzupełnia się automatycznie.
 - `event_rsvps` (`event_id`, `user_id`, `status`, `updated_at`) – odpowiedź użytkownika na wydarzenie (`yes` / `no` / `maybe`), jedna na parę wydarzenie–użytkownik.
+- `expenses` (`id`, `group_id`, `event_id`, `title`, `amount`, `paid_by`, `created_by`, `created_at`) – wydatek grupy, opcjonalnie przypisany do wydarzenia.
+- `expense_splits` (`expense_id`, `user_id`, `amount`, `weight`) – udział uczestnika w wydatku.
+- `settlements` (`id`, `group_id`, `event_id`, `from_user`, `to_user`, `amount`, `settled`, `settled_at`, `settled_by`, `created_at`) – spłata: `from_user` oddał `to_user` kwotę `amount`. Rekordów nie usuwa się ani nie zmienia – to historia spłat.
+- `activity_log` (`id`, `group_id`, `actor_id`, `action`, `table_name`, `record_id`, `old_data`, `new_data`, `created_at`) – historia zmian w grupie (kto, co i kiedy zrobił; dane przed i po zmianie). Wpisy tworzą się automatycznie przy każdej zmianie w `groups`, `events`, `event_rsvps`, `expenses`, `expense_splits` i `settlements`.
 
 ## Zasady dostępu (RLS)
 
@@ -15,7 +19,10 @@ Backend opiera się na Supabase: uwierzytelnianie e-mail + hasło (Supabase Auth
 - Grupy: widoczne dla członków; tworzyć może każdy zalogowany (jako właściciel); edytować i usuwać tylko właściciel.
 - Wydarzenia: widoczne i dodawane tylko przez członków grupy; edytować i usuwać może tylko autor.
 - RSVP: widoczne dla członków grupy; każdy zmienia tylko własną odpowiedź.
-- Realtime włączony dla `events` i `event_rsvps`.
+- Wydatki: widoczne i dodawane przez członków grupy; edytować i usuwać może tylko autor albo osoba, która zapłaciła.
+- Spłaty (`settlements`): widoczne dla członków grupy; zapis tylko przez funkcje poniżej i tylko przez stronę rozliczenia (dłużnika albo odbiorcę). Nikt nie może ich usunąć ani zmienić.
+- Historia zmian (`activity_log`): widoczna dla członków grupy, tylko do odczytu.
+- Realtime włączony dla `events`, `event_rsvps`, `expenses`, `expense_splits`, `settlements` i `activity_log`.
 
 ## Funkcje (RPC)
 
@@ -26,6 +33,12 @@ Wywoływane z frontendu przez `supabase.rpc(...)`, tylko dla zalogowanych:
 | `join_group(p_code)` | Dołącza zalogowanego użytkownika do grupy o podanym kodzie (wielkość liter i spacje bez znaczenia), zwraca `id` grupy. Ponowne dołączenie nic nie zmienia. | `invalid_invite_code` |
 | `leave_group(p_group_id)` | Usuwa użytkownika z członków grupy. | `not_a_member`, `owner_cannot_leave` |
 | `regenerate_invite_code(p_group_id)` | Nadaje grupie nowy kod (stary przestaje działać), zwraca go. Tylko właściciel. | `not_group_owner` |
+| `create_expense(p_group_id, p_title, p_amount, p_paid_by, p_participants, p_weights?, p_event_id?)` | Zapisuje wydatek i dzieli go między uczestników (równo albo według wag), zwraca `id` wydatku. | `not_a_group_member`, `invalid_expense_data`, `participants_required`, `duplicate_participants`, `weights_length_mismatch`, `invalid_weight` |
+| `get_event_balances(p_event_id)` | Bilans wydarzenia: najkrótsza lista przelewów „kto komu ile” – wiersze `{ from_user, from_display_name, to_user, to_display_name, amount }`. Uwzględnia zapisane spłaty. | `event_not_found_or_forbidden` |
+| `record_payment(p_event_id, p_from_user, p_to_user, p_amount)` | Zapisuje spłatę w wydarzeniu (od razu jako `settled = true`), zwraca `id`. Tylko dłużnik albo odbiorca; spłata może być częściowa. Po zapisie wystarczy ponownie pobrać bilans. | `not_a_settlement_party`, `invalid_amount`, `event_not_found_or_forbidden` |
+| `get_group_balances(p_group_id)` | Bilans całej grupy para po parze (wszystkie wydatki). | `not_a_group_member` |
+| `create_settlement(p_group_id, p_from_user, p_to_user, p_amount, p_settled?)` | Tworzy rozliczenie na poziomie grupy. Tylko strona rozliczenia. | `not_a_group_member`, `not_a_settlement_party` |
+| `mark_settlement_paid(p_settlement_id)` | Oznacza niezapłacone rozliczenie jako zapłacone. Tylko strona rozliczenia. | `settlement_not_found_or_forbidden` |
 
 Treść błędu trafia do `error.message` w odpowiedzi `supabase-js`.
 
