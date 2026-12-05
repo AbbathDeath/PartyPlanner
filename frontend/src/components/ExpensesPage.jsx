@@ -1,7 +1,12 @@
 import {Link, useParams } from 'react-router'
 import { useState, useEffect } from 'react'
 import { fetchGroup, fetchProfiles } from '../Context/groupsApi'
-import { createExpense, fetchExpenses } from '../Context/expensesApi'
+import {
+    allocateBalancesToExpenses,
+    createExpense,
+    fetchExpenses,
+    fetchGroupBalances
+} from '../Context/expensesApi'
 
 
 const formatPLN = (grosze) =>
@@ -21,6 +26,18 @@ const expensesToGrosze = (expense) => ({
                     amount: Math.round(Number(expense.amount) * 100)
                 })
 
+const buildExpenseStatuses = (expenses, allocations) => expenses.reduce((statuses, expense) => {
+    const shares = Object.entries(expense.splits || {})
+        .filter(([userId]) => userId !== expense.paid_by)
+        .reduce((total, [, amount]) => total + Math.round(Number(amount) * 100), 0)
+    const remaining = allocations
+        .filter((allocation) => allocation.expense_id === expense.id)
+        .reduce((total, allocation) => total + Math.round(Number(allocation.amount) * 100), 0)
+
+    statuses[expense.id] = { total: shares, remaining }
+    return statuses
+}, {})
+
 const ExpensesPage = () => {
 
     const { id } = useParams() 
@@ -37,6 +54,9 @@ const ExpensesPage = () => {
     const [loadError, setLoadError] = useState("")
     const [members, setMembers] = useState([])
     const [saving, setSaving] = useState(false)
+    const [expenseStatuses, setExpenseStatuses] = useState({})
+    const [statusLoaded, setStatusLoaded] = useState(false)
+    const [statusError, setStatusError] = useState("")
     
     const toggleMember = (memberId) => {
         if (selectedMembers.includes(memberId)) {
@@ -60,6 +80,15 @@ const ExpensesPage = () => {
                 
                 const expenses = await fetchExpenses(id)
                 setOrders(expenses.map(expensesToGrosze))
+                try {
+                    const balances = await fetchGroupBalances(id)
+                    const allocations = allocateBalancesToExpenses(expenses, balances || [])
+                    setExpenseStatuses(buildExpenseStatuses(expenses, allocations))
+                    setStatusLoaded(true)
+                } catch (err) {
+                    console.error("Nie udało się pobrać statusów rozliczenia:", err)
+                    setStatusError("Nie udało się pobrać statusów rozliczenia.")
+                }
             } catch (err) {
                 console.error(err)
                 setLoadError("Nie udało się pobrać danych grupy")
@@ -156,22 +185,43 @@ const ExpensesPage = () => {
         setSaving(true)
         try{
            await createExpense ({groupId: id, title: expenseTitle, amount: totalGrosze / 100, paidBy: expensePaidBy, participants: selectedMembers, weights: weights})
-           const expenses = await fetchExpenses(id)
-           setOrders(expenses.map(expensesToGrosze))
-
-           setExpenseTitle("")
-           setExpenseAmount("")
-           setExpensePaidBy("")
-           setSplitMode("equal")
-           setManualSplit({})
-           setSelectedMembers(members.map((member) => member.id))
-           setShowForm(false)
-
         } catch(err) {
             console.error(err)
             setError(EXPENSE_ERRORS[err.message] ||  "Nie udało się zapisać wydatku. Spróbuj ponownie.")
+            setSaving(false)
+            return
         } finally {
             setSaving(false)
+        }
+
+        setExpenseTitle("")
+        setExpenseAmount("")
+        setExpensePaidBy("")
+        setSplitMode("equal")
+        setManualSplit({})
+        setSelectedMembers(members.map((member) => member.id))
+        setShowForm(false)
+        setStatusLoaded(false)
+        setStatusError("")
+
+        let updatedExpenses;
+        try {
+            updatedExpenses = await fetchExpenses(id)
+            setOrders(updatedExpenses.map(expensesToGrosze))
+        } catch (err) {
+            console.error("Wydatek zapisano, ale nie udało się odświeżyć listy:", err)
+            setStatusError("Wydatek został zapisany, ale nie udało się odświeżyć listy.")
+            return
+        }
+
+        try {
+            const balances = await fetchGroupBalances(id)
+            const allocations = allocateBalancesToExpenses(updatedExpenses, balances || [])
+            setExpenseStatuses(buildExpenseStatuses(updatedExpenses, allocations))
+            setStatusLoaded(true)
+        } catch (err) {
+            console.error("Wydatek zapisano, ale nie udało się odświeżyć statusów:", err)
+            setStatusError("Wydatek zapisano, ale nie udało się pobrać statusów rozliczenia.")
         }
     }
 
@@ -196,25 +246,52 @@ const ExpensesPage = () => {
   return (
     <div className="max-w-md mx-auto pt-24">
       <div className="border rounded-lg shadow-md p-6">
-        <Link to={`/groups/${id}`}className="text-green-600 underline hover:text-green-800 mt-4">
+        <div className="mt-4 flex items-center justify-between gap-3">
+          <Link to={`/groups/${id}`}className="text-green-600 underline hover:text-green-800">
                     ← Wróć do grupy
                 </Link>
+          <Link
+            to={`/groups/${id}/balances`}
+            className="inline-flex shrink-0 items-center rounded-full border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-800 shadow-sm transition hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2"
+          >
+            Bilans
+          </Link>
+        </div>
         <h1 className="text-2xl font-bold mt-4">Wydatki</h1>
+        {statusError && <p className="mt-3 text-sm text-amber-800" role="status">{statusError}</p>}
         {orders.length === 0 && (
             <p className="text-gray-600 mt-4">Brak wydatków. Dodaj pierwszy poniżej.</p>
         )}
-        <ul className="flex flex-col gap-1 mt-4">
-            {orders.map((order) => (
-                <li key={order.id} className="flex justify-between border-b py-1">
+        <ul className="flex flex-col gap-3 mt-4">
+            {orders.map((order) => {
+                const status = expenseStatuses[order.id] || { total: 0, remaining: 0 }
+                const isSettled = statusLoaded && status.remaining === 0
+                const isPartiallySettled = !isSettled && status.remaining < status.total
+                return (
+                <li key={order.id} className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
                     <div>
-                        <div>{order.title}</div>
+                        <div className="font-medium">{order.title}</div>
                         <div className="text-sm text-gray-600">
                             zapłacił(a): {memberName(order.paid_by)}
                         </div>
                     </div>
-                    <span>{formatPLN(order.amount)}</span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                        <span className="font-semibold">{formatPLN(order.amount)}</span>
+                        <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ${
+                            !statusLoaded
+                                ? "bg-gray-100 text-gray-700"
+                                : isSettled
+                                ? "bg-emerald-100 text-emerald-800"
+                                : isPartiallySettled
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-gray-100 text-gray-700"
+                        }`}>
+                            {!statusLoaded ? "Status niedostępny" : isSettled ? "✓ Rozliczone" : isPartiallySettled ? "Częściowo rozliczone" : "Do rozliczenia"}
+                        </span>
+                    </div>
                 </li>
-            ))}
+                )
+            })}
         </ul>
 
         <button onClick = {() => setShowForm(!showForm)} className="mt-4 w-full bg-green-600 text-white py-2 px-4 rounded-lg hover:bg-green-700 cursor-pointer" >

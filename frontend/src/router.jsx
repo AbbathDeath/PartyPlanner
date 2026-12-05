@@ -9,6 +9,7 @@ import GroupPage from './components/GroupPage';
 import JoinGroupPage from './components/JoinGroupPage';
 import CalendarPage from './components/CalendarPage';
 import ExpensesPage from './components/ExpensesPage';
+import BalancesPage from './components/BalancesPage';
 
 export const router = createBrowserRouter([
     {path: "/", element: <App />},
@@ -54,5 +55,10 @@ export const router = createBrowserRouter([
         <PrivateRoute>
             <ExpensesPage />
         </PrivateRoute>) 
+    },
+    { path: "/groups/:id/balances", element: (
+        <PrivateRoute>
+            <BalancesPage />
+        </PrivateRoute>)
     },
 ]);
