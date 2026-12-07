@@ -23,3 +23,58 @@ export const createExpense = async ({ groupId, title, amount, paidBy, participan
     if (error) throw error
     return data
 }
+
+export const fetchGroupBalances = async (groupId) => {
+    const { data, error } = await supabase.rpc('get_group_balances', {
+        p_group_id: groupId
+    });
+
+    if (error) throw error;
+    return data;
+};
+
+export const markGroupBalancePaid = async ({ groupId, fromUser, toUser, amount }) => {
+    const { data, error } = await supabase.rpc('create_settlement', {
+        p_group_id: groupId,
+        p_from_user: fromUser,
+        p_to_user: toUser,
+        p_amount: amount,
+        p_settled: true
+    });
+
+    if (error) throw error;
+    return data;
+};
+
+export const allocateBalancesToExpenses = (expenses, balances) => {
+    const allocations = [];
+
+    balances.forEach((balance) => {
+        let remaining = Math.round(Number(balance.amount) * 100);
+        const matchingExpenses = expenses
+            .filter((expense) =>
+                expense.paid_by === balance.to_user
+                && Object.prototype.hasOwnProperty.call(expense.splits || {}, balance.from_user)
+            )
+            .sort((first, second) => new Date(second.created_at) - new Date(first.created_at));
+
+        matchingExpenses.forEach((expense) => {
+            if (remaining <= 0) return;
+
+            const share = Math.round(Number(expense.splits[balance.from_user]) * 100);
+            const amount = Math.min(share, remaining);
+            if (amount <= 0) return;
+
+            allocations.push({
+                expense_id: expense.id,
+                expense_title: expense.title,
+                from_user: balance.from_user,
+                to_user: balance.to_user,
+                amount: amount / 100
+            });
+            remaining -= amount;
+        });
+    });
+
+    return allocations;
+};
