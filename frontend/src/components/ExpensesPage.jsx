@@ -319,6 +319,14 @@ const ExpensesPage = () => {
                     ) : (
                         <p className="text-gray-600 text-sm">Brak zdjęcia paragonu</p>
                     )}
+
+                    <button
+                     type="button"
+                    disabled
+                    title="Dostępne wkrótce"
+                    className="mt-3 w-full border border-gray-300 text-gray-400 py-2 rounded-lg cursor-not-allowed">
+                    Dodaj zdjęcie (wkrótce)
+                    </button>
                 </div>
                 <button
                     type="button"
