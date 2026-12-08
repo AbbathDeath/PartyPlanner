@@ -271,6 +271,7 @@ const ExpensesPage = () => {
                 return (
                 <li key={order.id}
                     onClick={() => setSelectedExpense(order)}
+                    // onClick={() => setSelectedExpense({ ...order, receipt_path: "https://picsum.photos/400/300" })}
                     className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
                     <div>
                         <div className="font-medium">{order.title}</div>
@@ -311,6 +312,14 @@ const ExpensesPage = () => {
                         </li>
                     ))}
                 </ul>
+                <div className="mt-4">
+                    <div className="text-sm text-gray-600 mb-2">Zdjęcie paragonu:</div>
+                    {selectedExpense.receipt_path ? (
+                        <img src={selectedExpense.receipt_path} alt="Paragon" className="w-full rounded-lg border" />
+                    ) : (
+                        <p className="text-gray-600 text-sm">Brak zdjęcia paragonu</p>
+                    )}
+                </div>
                 <button
                     type="button"
                     onClick={() => setSelectedExpense(null)}
