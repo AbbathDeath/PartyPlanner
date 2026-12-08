@@ -302,6 +302,15 @@ const ExpensesPage = () => {
                 <div className="font-bold text-lg">{selectedExpense.title}</div>
                 <div>{formatPLN(selectedExpense.amount)}</div>
                 <div className="text-sm text-gray-600">zapłacił(a): {memberName(selectedExpense.paid_by)}</div>
+                <div className="text-sm text-gray-600 mt-3">Udział:</div>
+                <ul className="flex flex-col gap-1 mt-1">
+                    {Object.entries(selectedExpense.splits).map(([userId, amount]) => (
+                        <li key={userId} className="flex justify-between text-sm">
+                            <span>{memberName(userId)}</span>
+                            <span>{formatPLN(Math.round(Number(amount) * 100))}</span>
+                        </li>
+                    ))}
+                </ul>
                 <button
                     type="button"
                     onClick={() => setSelectedExpense(null)}
