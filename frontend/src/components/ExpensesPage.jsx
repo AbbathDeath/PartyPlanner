@@ -57,6 +57,7 @@ const ExpensesPage = () => {
     const [expenseStatuses, setExpenseStatuses] = useState({})
     const [statusLoaded, setStatusLoaded] = useState(false)
     const [statusError, setStatusError] = useState("")
+    const [selectedExpense, setSelectedExpense] = useState(null)
     
     const toggleMember = (memberId) => {
         if (selectedMembers.includes(memberId)) {
@@ -268,7 +269,9 @@ const ExpensesPage = () => {
                 const isSettled = statusLoaded && status.remaining === 0
                 const isPartiallySettled = !isSettled && status.remaining < status.total
                 return (
-                <li key={order.id} className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
+                <li key={order.id}
+                    onClick={() => setSelectedExpense(order)}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
                     <div>
                         <div className="font-medium">{order.title}</div>
                         <div className="text-sm text-gray-600">
