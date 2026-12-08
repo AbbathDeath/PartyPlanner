@@ -297,6 +297,20 @@ const ExpensesPage = () => {
             })}
         </ul>
 
+        {selectedExpense && (
+            <div className="border rounded-lg p-4 mt-4">
+                <div className="font-bold text-lg">{selectedExpense.title}</div>
+                <div>{formatPLN(selectedExpense.amount)}</div>
+                <div className="text-sm text-gray-600">zapłacił(a): {memberName(selectedExpense.paid_by)}</div>
+                <button
+                    type="button"
+                    onClick={() => setSelectedExpense(null)}
+                    className="mt-4 w-full border border-gray-400 text-gray-700 py-2 rounded-lg hover:bg-gray-50 cursor-pointer"
+                >Zamknij
+                </button>
+            </div>
+        )}
+
         <button onClick = {() => setShowForm(!showForm)} className="mt-4 w-full bg-green-600 text-white py-2 px-4 rounded-lg hover:bg-green-700 cursor-pointer" >
             {showForm ? "Anuluj" : "Dodaj wydatek"}
         </button>
