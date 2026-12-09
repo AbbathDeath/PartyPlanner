@@ -78,3 +78,45 @@ export const allocateBalancesToExpenses = (expenses, balances) => {
 
     return allocations;
 };
+
+const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const MAX_SIZE = 5 * 1024 * 1024
+
+export const uploadExpenseReceipt = async ({ groupId, expenseId, file }) => {
+    if (!ALLOWED_TYPES.includes(file.type)) throw new Error('invalid_file_type')
+    if (file.size > MAX_SIZE) throw new Error('file_too_large')
+
+    const ext = file.type.split('/')[1]
+    const path = `${groupId}/${expenseId}/${Date.now()}.${ext}`
+
+    const { error: uploadError } = await supabase.storage
+        .from('receipts')
+        .upload(path, file, { contentType: file.type })
+    if (uploadError) throw uploadError
+
+    const { error } = await supabase.rpc('set_expense_receipt', {
+        p_expense_id: expenseId,
+        p_path: path
+    })
+    if (error) {
+        await supabase.storage.from('receipts').remove([path]) // не оставляем сироту
+        throw error
+    }
+    return path
+}
+
+export const removeExpenseReceipt = async (expenseId) => {
+    const { data: oldPath, error } = await supabase.rpc('remove_expense_receipt', {
+        p_expense_id: expenseId
+    })
+    if (error) throw error
+    if (oldPath) await supabase.storage.from('receipts').remove([oldPath])
+}
+
+export const getReceiptUrl = async (path) => {
+    const { data, error } = await supabase.storage
+        .from('receipts')
+        .createSignedUrl(path, 60)
+    if (error) throw error
+    return data.signedUrl
+}

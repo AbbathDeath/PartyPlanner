@@ -5,8 +5,12 @@ import {
     allocateBalancesToExpenses,
     createExpense,
     fetchExpenses,
-    fetchGroupBalances
+    fetchGroupBalances,
+    uploadExpenseReceipt,
+    removeExpenseReceipt,
+    getReceiptUrl
 } from '../Context/expensesApi'
+import { UserAuth } from '../Context/AuthContext'
 
 
 const formatPLN = (grosze) =>
@@ -19,6 +23,15 @@ const EXPENSE_ERRORS = {
     not_a_group_member: "Nie jesteś członkiem tej grupy.",
     payer_not_in_group: "Osoba płacąca nie należy do grupy.",
     participant_not_in_group: "Jeden z uczestników nie należy do grupy."
+}
+
+const RECEIPT_ERRORS = {
+    invalid_file_type: "Dozwolone formaty: JPG, PNG, WebP.",
+    file_too_large: "Zdjęcie może mieć maksymalnie 5 MB.",
+    not_expense_editor: "Tylko autor lub osoba płacąca może dodać zdjęcie.",
+    receipt_archived: "Paragon został zarchiwizowany.",
+    receipt_file_not_found: "Nie udało się wgrać pliku, spróbuj ponownie.",
+    expense_already_settled: "Ten wydatek jest już w pełni rozliczony."
 }
 
 const expensesToGrosze = (expense) => ({
@@ -41,6 +54,7 @@ const buildExpenseStatuses = (expenses, allocations) => expenses.reduce((statuse
 const ExpensesPage = () => {
 
     const { id } = useParams() 
+    const { session } = UserAuth()
     const [showForm, setShowForm] = useState(false)
     const [expenseTitle, setExpenseTitle] = useState("")
     const [expenseAmount, setExpenseAmount] = useState("")
@@ -58,6 +72,9 @@ const ExpensesPage = () => {
     const [statusLoaded, setStatusLoaded] = useState(false)
     const [statusError, setStatusError] = useState("")
     const [selectedExpense, setSelectedExpense] = useState(null)
+    const [receiptUrl, setReceiptUrl] = useState(null)
+    const [uploading, setUploading] = useState(false)
+    const [receiptError, setReceiptError] = useState('')
     
     const toggleMember = (memberId) => {
         if (selectedMembers.includes(memberId)) {
@@ -99,6 +116,20 @@ const ExpensesPage = () => {
         }
         load()
     }, [id])
+
+    useEffect(() => {
+        let cancelled = false
+        setReceiptUrl(null)
+        setReceiptError('')
+        if (!selectedExpense?.receipt_path) return
+
+        getReceiptUrl(selectedExpense.receipt_path)
+            .then((url) => { if (!cancelled) setReceiptUrl(url) })
+            .catch(() => { if (!cancelled) setReceiptError("Nie udało się wczytać zdjęcia.") })
+
+            return () => { cancelled = true }
+    }, [selectedExpense?.receipt_path])
+
     const totalGrosze = Math.round(Number(expenseAmount) * 100)
     const base = selectedMembers.length > 0 ? Math.floor(totalGrosze / selectedMembers.length) : 0
     const remainder = selectedMembers.length > 0? totalGrosze % selectedMembers.length : 0
@@ -226,6 +257,50 @@ const ExpensesPage = () => {
         }
     }
 
+        const syncExpenses = async () => {
+        const updated = await fetchExpenses(id)
+        setOrders(updated.map(expensesToGrosze))
+        setSelectedExpense((prev) => {
+            if (!prev) return null
+            const fresh = updated.find((e) => e.id === prev.id)
+            return fresh ? expensesToGrosze(fresh) : null
+        })
+    }
+
+    const handleReceiptChange = async (e) => {
+        const file = e.target.files[0]
+        e.target.value = ""
+        if (!file) return
+        setReceiptError("")
+        setUploading(true)
+        try {
+            await uploadExpenseReceipt({ groupId: id, expenseId: selectedExpense.id, file })
+            await syncExpenses()
+        } catch (err) {
+            console.error(err)
+            setReceiptError(RECEIPT_ERRORS[err.message] || "Nie udało się wgrać zdjęcia.")
+        } finally {
+            setUploading(false)
+        }
+    }
+
+    const handleReceiptRemove = async () => {
+        setReceiptError("")
+        setUploading(true)
+        try {
+            await removeExpenseReceipt(selectedExpense.id)
+            await syncExpenses()
+        } catch (err) {
+            console.error(err)
+            setReceiptError(RECEIPT_ERRORS[err.message] || "Nie udało się usunąć zdjęcia.")
+        } finally {
+            setUploading(false)
+        }
+    }
+
+    const canEditReceipt = selectedExpense
+        && (session?.user?.id === selectedExpense.created_by || session?.user?.id === selectedExpense.paid_by)
+
     if (loading) {
         return <p className="text-center pt-24">Ładowanie...</p>
     }
@@ -272,7 +347,7 @@ const ExpensesPage = () => {
                 <li key={order.id}
                     onClick={() => setSelectedExpense(order)}
                     // onClick={() => setSelectedExpense({ ...order, receipt_path: "https://picsum.photos/400/300" })}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3">
+                     className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white p-3 cursor-pointer hover:bg-gray-50">
                     <div>
                         <div className="font-medium">{order.title}</div>
                         <div className="text-sm text-gray-600">
@@ -313,21 +388,42 @@ const ExpensesPage = () => {
                     ))}
                 </ul>
                 <div className="mt-4">
-                    <div className="text-sm text-gray-600 mb-2">Zdjęcie paragonu:</div>
-                    {selectedExpense.receipt_path ? (
-                        <img src={selectedExpense.receipt_path} alt="Paragon" className="w-full rounded-lg border" />
-                    ) : (
-                        <p className="text-gray-600 text-sm">Brak zdjęcia paragonu</p>
-                    )}
+    <div className="text-sm text-gray-600 mb-2">Zdjęcie paragonu:</div>
 
-                    <button
-                     type="button"
-                    disabled
-                    title="Dostępne wkrótce"
-                    className="mt-3 w-full border border-gray-300 text-gray-400 py-2 rounded-lg cursor-not-allowed">
-                    Dodaj zdjęcie (wkrótce)
-                    </button>
-                </div>
+    {selectedExpense.receipt_archived_at ? (
+        <p className="text-gray-600 text-sm">Paragon zarchiwizowany (wydatek w pełni rozliczony)</p>
+    ) : selectedExpense.receipt_path ? (
+        receiptUrl && <img src={receiptUrl} alt="Paragon" className="w-full rounded-lg border" />
+    ) : (
+        <p className="text-gray-600 text-sm">Brak zdjęcia paragonu</p>
+    )}
+
+    {receiptError && <p className="text-red-600 text-sm mt-2">{receiptError}</p>}
+
+    {canEditReceipt && !selectedExpense.receipt_archived_at && (
+        selectedExpense.receipt_path ? (
+            <button
+                type="button"
+                onClick={handleReceiptRemove}
+                disabled={uploading}
+                className="mt-3 w-full border border-red-300 text-red-600 py-2 rounded-lg cursor-pointer disabled:opacity-50"
+            >
+                {uploading ? "Usuwanie..." : "Usuń zdjęcie"}
+            </button>
+        ) : (
+            <label className="mt-3 block w-full text-center border border-gray-400 text-gray-700 py-2 rounded-lg cursor-pointer hover:bg-gray-50">
+                {uploading ? "Wgrywanie..." : "Dodaj zdjęcie"}
+                <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleReceiptChange}
+                    disabled={uploading}
+                    className="hidden"
+                />
+            </label>
+        )
+    )}
+</div>
                 <button
                     type="button"
                     onClick={() => setSelectedExpense(null)}
