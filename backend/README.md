@@ -9,7 +9,7 @@ Backend opiera się na Supabase: uwierzytelnianie e-mail + hasło (Supabase Auth
 - `events` (`id`, `group_id`, `title`, `event_date`, `event_time`, `location`, `description`, `created_by`, `created_at`) – wydarzenia grupy; `created_by` uzupełnia się automatycznie.
 - `event_rsvps` (`event_id`, `user_id`, `status`, `updated_at`) – odpowiedź użytkownika na wydarzenie (`yes` / `no` / `maybe`), jedna na parę wydarzenie–użytkownik.
 - `availability` (`group_id`, `user_id`, `day`, `created_at`) – dzień, w którym użytkownik jest dostępny w danej grupie (całe dni, osobno dla każdej grupy); brak wiersza = niedostępny.
-- `expenses` (`id`, `group_id`, `event_id`, `title`, `amount`, `paid_by`, `created_by`, `created_at`) – wydatek grupy, opcjonalnie przypisany do wydarzenia.
+- `expenses` (`id`, `group_id`, `event_id`, `title`, `amount`, `paid_by`, `created_by`, `created_at`, `receipt_path`, `receipt_archived_at`) – wydatek grupy, opcjonalnie przypisany do wydarzenia i z opcjonalnym zdjęciem paragonu (patrz [Zdjęcia paragonów](#zdjęcia-paragonów)).
 - `expense_splits` (`expense_id`, `user_id`, `amount`, `weight`) – udział uczestnika w wydatku.
 - `settlements` (`id`, `group_id`, `event_id`, `from_user`, `to_user`, `amount`, `settled`, `settled_at`, `settled_by`, `created_at`) – spłata: `from_user` oddał `to_user` kwotę `amount`. Rekordów nie usuwa się ani nie zmienia – to historia spłat.
 - `activity_log` (`id`, `group_id`, `actor_id`, `action`, `table_name`, `record_id`, `old_data`, `new_data`, `created_at`) – historia zmian w grupie (kto, co i kiedy zrobił; dane przed i po zmianie). Wpisy tworzą się automatycznie przy każdej zmianie w `groups`, `events`, `event_rsvps`, `expenses`, `expense_splits` i `settlements`.
@@ -22,6 +22,8 @@ Backend opiera się na Supabase: uwierzytelnianie e-mail + hasło (Supabase Auth
 - RSVP: widoczne dla członków grupy; każdy zmienia tylko własną odpowiedź.
 - Realtime włączony dla `events` i `event_rsvps`.
 - Dyspozycyjność: widoczna dla członków grupy; każdy zaznacza i odznacza tylko własne dni. Realtime włączony dla `availability`.
+- Wydatki: widoczne dla członków grupy; edytuje i usuwa autor albo płacący. Bezpośrednio da się zmienić tylko `group_id`, `event_id`, `title`, `amount` i `paid_by` – kolumny paragonu zmieniają wyłącznie funkcje RPC.
+- Zdjęcia paragonów (bucket `receipts`): widoczne dla członków grupy, dopóki paragon nie jest w archiwum; wgrywa i usuwa autor wydatku albo płacący.
 
 ## Funkcje (RPC)
 
@@ -40,8 +42,38 @@ Wywoływane z frontendu przez `supabase.rpc(...)`, tylko dla zalogowanych:
 | `get_group_balances(p_group_id)` | Bilans całej grupy para po parze (wszystkie wydatki). | `not_a_group_member` |
 | `create_settlement(p_group_id, p_from_user, p_to_user, p_amount, p_settled?)` | Tworzy rozliczenie na poziomie grupy. Tylko strona rozliczenia. | `not_a_group_member`, `not_a_settlement_party` |
 | `mark_settlement_paid(p_settlement_id)` | Oznacza niezapłacone rozliczenie jako zapłacone. Tylko strona rozliczenia. | `settlement_not_found_or_forbidden` |
+| `set_expense_receipt(p_expense_id, p_path)` | Przypina do wydatku plik wgrany wcześniej do bucketa `receipts`. Tylko autor wydatku albo płacący. | `expense_not_found_or_forbidden`, `not_expense_editor`, `receipt_archived`, `invalid_receipt_path`, `receipt_file_not_found` |
+| `remove_expense_receipt(p_expense_id)` | Odpina paragon od wydatku i zwraca ścieżkę odpiętego pliku (albo `null`), żeby można go było usunąć ze Storage. Tylko autor wydatku albo płacący. | `expense_not_found_or_forbidden`, `not_expense_editor`, `receipt_archived` |
 
 Treść błędu trafia do `error.message` w odpowiedzi `supabase-js`.
+
+## Zdjęcia paragonów
+
+Zdjęcie leży w prywatnym buckecie Storage `receipts` (do 5 MB, tylko `image/jpeg`, `image/png`, `image/webp`), a wydatek wskazuje je kolumną `receipt_path`. Wydatek ma najwyżej jeden paragon.
+
+- Ścieżka pliku ma zawsze postać `<group_id>/<expense_id>/<nazwa pliku>` – po folderach baza rozpoznaje grupę i wydatek, więc inna ścieżka zostanie odrzucona.
+- Plików nie da się kasować z poziomu SQL (Supabase to blokuje) – usuwa się je przez Storage API.
+- `receipt_archived_at` oznacza paragon przeniesiony do archiwum po opłaceniu wydatku w całości. Od tej chwili nikt nie odczyta pliku ani nie wgra nowego, a widok `expenses_details` zwraca `receipt_path = null` razem z datą archiwizacji.
+
+Użycie z frontendu (`supabase-js`):
+
+```js
+// 1. Dodanie: najpierw wydatek, potem plik, na końcu przypięcie
+const expenseId = await createExpense({ ... });
+const path = `${groupId}/${expenseId}/${crypto.randomUUID()}.jpg`;
+await supabase.storage.from('receipts').upload(path, file, { contentType: file.type });
+await supabase.rpc('set_expense_receipt', { p_expense_id: expenseId, p_path: path });
+
+// 2. Podgląd: bucket jest prywatny, więc potrzebny jest podpisany URL (tu ważny 5 minut)
+const { data } = await supabase.storage.from('receipts').createSignedUrl(expense.receipt_path, 300);
+// data.signedUrl -> <img src>
+
+// 3. Usunięcie: odpięcie zwraca ścieżkę pliku do skasowania
+const { data: oldPath } = await supabase.rpc('remove_expense_receipt', { p_expense_id: expenseId });
+if (oldPath) await supabase.storage.from('receipts').remove([oldPath]);
+```
+
+Podmiana zdjęcia to wgranie pliku pod nową nazwą, `set_expense_receipt` z nową ścieżką i usunięcie starego pliku. Przy usuwaniu wydatku z paragonem trzeba najpierw usunąć plik – po skasowaniu wydatku nikt nie ma już do niego dostępu.
 
 ## Migracje
 
